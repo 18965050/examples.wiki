@@ -96,3 +96,61 @@ module layer中放置的为已解析的模块.module layer可以指向父layer�
 1. 通过ModuleFinder定位出文件系统中一个或多个路径的模块
 2. 通过父configuration来构建自己的configuration
 3. 通过父ModuleLayer的defineModulesWithOneLoader来构建新的ModuleLayer
+
+#### 插件体系
+我们可以不通过模块依赖(`--module-path`)而是通过动态创建ModuleLayer的方式来加载插件实现. 这种方式下, 不同的ModuleLayer可以有不同的ClassLoader,能实现同一模块不同版本共存. 
+```java
+public static void main(String... args) {
+	if (args.length < 1) {
+	  System.out.println("Please provide plugin directories");
+	  return;
+	}
+	
+	//arg为编译后的模块路径
+	System.out.println("Loading plugins from " + Arrays.toString(args));
+	
+	Stream<ModuleLayer> pluginLayers = Stream
+	  .of(args)
+	  .map(dir -> createPluginLayer(dir)); //<1>
+	
+	pluginLayers
+	  .flatMap(layer -> toStream(ServiceLoader.load(layer, Plugin.class))) // <2>
+	  .forEach(plugin -> {
+	     System.out.println("Invoking " + plugin.getName());
+	     plugin.doWork(); // <3>
+	  });
+}
+
+static ModuleLayer createPluginLayer(String dir) {
+	ModuleFinder finder = ModuleFinder.of(Paths.get(dir));
+	
+	Set<ModuleReference> pluginModuleRefs = finder.findAll();
+	Set<String> pluginRoots = pluginModuleRefs.stream()
+	         .map(ref -> ref.descriptor().name())
+	         .filter(name -> name.startsWith("plugin")) // <1>
+	         .collect(Collectors.toSet());
+	
+	ModuleLayer parent = ModuleLayer.boot();
+	Configuration cf = parent.configuration()
+	  .resolve(finder, ModuleFinder.of(), pluginRoots); // <2>
+	
+	ClassLoader scl = ClassLoader.getSystemClassLoader();
+	ModuleLayer layer = parent.defineModulesWithOneLoader(cf, scl); // <3>
+	
+	return layer;
+}
+
+static <T> Stream<T> toStream(Iterable<T> iterable) {
+	return StreamSupport.stream(iterable.spliterator(), false);
+}
+```
+
+#### 容器体系
+请查看例子`chapter6\container`, 注意这个例子中输入参数:
+- appDir: 包含rootModule的完整路径, 比如`L:\github\java9\examples\classes\production\app.a`
+- rootmodule: 模块名. 比如`app.a`
+- appClass: 类的全限定名.比如`app.a.AppA`
+- appClassPkg: 包名. 比如`app.a`(这里的app.a不是模块名,只是碰巧相同而已)
+
+#### 容器的平台模块(platform modules)依赖
+如果容器在启动中不需要某个平台模块, 但容器加载的插件需要摸个平台模块时,该怎么办呢? 可以在容器启动中使用`--add-modules ALL-SYSTEM`参数来解决这个问题. 保证容器依赖完整的平台模块
